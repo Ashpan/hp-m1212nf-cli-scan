@@ -104,7 +104,7 @@ function pollStatus() {
       if (d.error) {
         onError(d.error);
       } else if (d.result) {
-        setStatus('✓  Scan complete — <a href="/download">Download</a>', 'ok');
+        setStatus('✓  Scan complete — ', 'ok', { href: '/download', text: 'Download' });
         loadPreview();
       }
     }
@@ -154,10 +154,16 @@ function setBusy(busy) {
   if (!busy) bar.style.width = '0';
 }
 
-function setStatus(msg, cls) {
+function setStatus(msg, cls, link) {
   const el = document.getElementById('status');
   el.textContent = msg;
   el.className = cls;
+  if (link) {
+    const a = document.createElement('a');
+    a.href = link.href;
+    a.textContent = link.text;
+    el.appendChild(a);
+  }
 }
 
 function onError(msg) {
