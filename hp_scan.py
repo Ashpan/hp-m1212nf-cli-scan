@@ -223,12 +223,13 @@ def scan(dpi=150, width_in=8.5, height_in=11.0, timeout=60) -> bytes:
     raw_planar    = bytes(pure)
     img_height_px = len(raw_planar) // (W * 3)
 
-    # The printer sends each row in planar order: R[0..W-1], G[0..W-1], B[0..W-1].
-    # Convert to standard interleaved RGB: R0G0B0 R1G1B1 ...
+    # The printer sends each row in planar order BLUE, RED, GREEN (not RGB):
+    # B[0..W-1], R[0..W-1], G[0..W-1]. Verified by scanning a red/blue card
+    # and comparing against a photo of it.
     H = img_height_px
-    r_data = b''.join(raw_planar[row*W*3      : row*W*3 +   W] for row in range(H))
-    g_data = b''.join(raw_planar[row*W*3 +  W : row*W*3 + 2*W] for row in range(H))
-    b_data = b''.join(raw_planar[row*W*3 + 2*W: row*W*3 + 3*W] for row in range(H))
+    b_data = b''.join(raw_planar[row*W*3      : row*W*3 +   W] for row in range(H))
+    r_data = b''.join(raw_planar[row*W*3 +  W : row*W*3 + 2*W] for row in range(H))
+    g_data = b''.join(raw_planar[row*W*3 + 2*W: row*W*3 + 3*W] for row in range(H))
 
     raw           = bytes(r_data), bytes(g_data), bytes(b_data)  # planes for PIL merge
     print(f"[scan] image: {W} x {H} px  ({H * W * 3:,} bytes RGB)")

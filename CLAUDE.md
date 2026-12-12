@@ -107,9 +107,9 @@ The global image header is 6 × big-endian `uint32`: `[10, 0, 45, 1, width_px, w
 Each row is **not** standard interleaved RGB. It is stored as:
 
 ```
-R[0], R[1], ..., R[width-1],   ← all red values for the row
-G[0], G[1], ..., G[width-1],   ← all green values
-B[0], B[1], ..., B[width-1]    ← all blue values
+B[0], B[1], ..., B[width-1],   ← all BLUE values for the row (first plane)
+R[0], R[1], ..., R[width-1],   ← all RED values (second plane)
+G[0], G[1], ..., G[width-1]    ← all GREEN values (third plane)
 ```
 
 Decoding as interleaved `RGBRGB…` puts the three channels side by side horizontally, making the document appear three times. The fix in `save_png` uses `Image.merge()` to combine the planes correctly.
