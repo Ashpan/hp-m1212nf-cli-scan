@@ -97,22 +97,23 @@ def param_block(dpi: int, length_hundredths: int = 1169, width_hundredths: int =
 
 # ── main scan routine ─────────────────────────────────────────────────────────
 
-def scan(dpi=150, width_in=8.5, height_in=11.0, timeout=60) -> bytes:
+def scan(dpi=150, width_in=8.5, height_in=11.0, timeout=60):
     """
-    Connect to the printer, perform a flatbed scan, and return raw RGB bytes.
+    Connect to the printer, perform a flatbed scan, and return ((r, g, b) planes, width, height).
 
     width_in / height_in: paper size in inches (default: US Letter portrait)
-    Returns raw RGB bytes; caller converts to image file.
     """
 
     w_units = round(width_in  * 100)   # convert to 1/100-inch
     h_units = round(height_in * 100)
 
     print(f"[scan] connecting to {PRINTER_IP}:{PRINTER_PORT}")
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    sock.settimeout(10)
-    sock.connect((PRINTER_IP, PRINTER_PORT))
-    print("[scan] connected")
+    with socket.create_connection((PRINTER_IP, PRINTER_PORT), timeout=10) as sock:
+        print("[scan] connected")
+        return _scan(sock, dpi, width_in, height_in, w_units, h_units, timeout)
+
+
+def _scan(sock, dpi, width_in, height_in, w_units, h_units, timeout):
 
     # ── handshake ────────────────────────────────────────────────────────────
     # Step 1: hello
@@ -220,6 +221,8 @@ def scan(dpi=150, width_in=8.5, height_in=11.0, timeout=60) -> bytes:
         rpos = asp_at + 32 + 24   # skip 32-byte ASP frame + 24-byte strip header
 
     W             = img_width_px
+    if W == 0:
+        raise RuntimeError("Printer sent no image data")
     raw_planar    = bytes(pure)
     img_height_px = len(raw_planar) // (W * 3)
 
@@ -240,7 +243,6 @@ def scan(dpi=150, width_in=8.5, height_in=11.0, timeout=60) -> bytes:
         recv_asp(sock)  # 0x01 ack
     except Exception:
         pass
-    sock.close()
 
     return raw, img_width_px, img_height_px   # raw is (r_bytes, g_bytes, b_bytes)
 

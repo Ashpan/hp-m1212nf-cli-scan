@@ -118,6 +118,9 @@ Decoding as interleaved `RGBRGB…` puts the three channels side by side horizon
 
 ```
 hp_scan.py       — main script; scan(), save_png(), save_ppm()
+hp_scan_ui.py    — Flask web UI (one scan at a time, state in-process)
+static/          — web UI frontend (index.html, app.js, style.css)
+Dockerfile       — gunicorn, single worker
 requirements.txt — pillow, python-dotenv
 .env             — PRINTER_IP, PRINTER_PORT (gitignored)
 .env.example     — safe template to commit

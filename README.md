@@ -40,6 +40,21 @@ python3 hp_scan.py --out doc.ppm            # PPM output (no Pillow needed)
 | `--out` | `scan.png` | Output file (`.png` or `.ppm`) |
 | `--timeout` | `60` | Seconds to wait for the printer |
 
+## Web UI
+
+```bash
+python3 hp_scan_ui.py            # opens http://127.0.0.1:5000
+```
+
+Pick resolution, paper size and format (PNG, PDF, JPEG, TIFF, PPM), scan, preview, download. Max scan area is the flatbed glass: 8.5 × 11.69″.
+
+Or run it in Docker (set `SCAN_DIR` and mount a volume if you want the last scan on disk):
+
+```bash
+docker build -t hp-scan .
+docker run --env-file .env -p 5000:5000 hp-scan
+```
+
 ## Configuration
 
 Copy `.env.example` to `.env` and set your printer's IP:
@@ -63,7 +78,7 @@ Key findings from Wireshark analysis of the Windows app's traffic:
 - The PC initiates the connection; the printer signals data-ready with a `cmd 0x05` frame (not the PC)
 - Scan parameters are sent as a 100-byte block of 25 big-endian `uint32` fields
 - Image data arrives as 15-row strips, each terminated by a `cmd 0x05` frame + 24-byte strip header that must be stripped before decoding
-- Pixel data within each row is **planar** (`R×width, G×width, B×width`), not the standard interleaved `RGBRGB…` layout
+- Pixel data within each row is **planar** in **B, R, G** order (`B×width, R×width, G×width`), not the standard interleaved `RGBRGB…` layout
 
 ## License
 

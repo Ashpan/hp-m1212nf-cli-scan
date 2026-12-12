@@ -4,20 +4,28 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>HP Scanner</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><rect x='2' y='9' width='20' height='11' rx='2' fill='%232563eb'/><rect x='5' y='4' width='14' height='5' rx='1' fill='%2393c5fd'/></svg>">
 <link rel="stylesheet" href="/static/style.css">
+<script>
+  // set theme before first paint to avoid a flash
+  document.documentElement.dataset.theme = localStorage.theme ||
+    (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+</script>
 </head>
 <body>
-<div class="card">
-  <h1>
-    <span class="icon">🖨️</span> HP Scanner
-    <button class="theme-btn" onclick="toggleTheme()" id="themeBtn">Dark</button>
-  </h1>
+<main class="card">
+  <header>
+    <svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="9" width="20" height="11" rx="2"/><path d="M5 9V5a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v4M6 14h12"/></svg>
+    <div>
+      <h1>HP Scanner</h1>
+      <p class="sub">LaserJet M1212nf · flatbed</p>
+    </div>
+    <button type="button" id="themeBtn" class="ghost" aria-label="Toggle dark mode"></button>
+  </header>
 
-  <!-- Scan settings -->
-  <div class="section">
-    <label>Scan Settings</label>
-    <div class="row">
-      <div class="field">
+  <form id="form">
+    <div class="grid">
+      <label>Resolution
         <select id="dpi">
           <option value="75">75 DPI</option>
           <option value="100">100 DPI</option>
@@ -26,48 +34,58 @@
           <option value="300">300 DPI</option>
           <option value="600">600 DPI</option>
         </select>
-      </div>
-      <div class="field">
-        <select id="paper" onchange="applyPaper()">
-          <option value="letter">US Letter (8.5 × 11")</option>
-          <option value="legal">US Legal (8.5 × 14")</option>
-          <option value="a4">A4 (8.27 × 11.69")</option>
-          <option value="a5">A5 (5.83 × 8.27")</option>
-          <option value="b5">B5 (6.93 × 9.84")</option>
-          <option value="photo4x6">Photo 4 × 6"</option>
-          <option value="photo5x7">Photo 5 × 7"</option>
-          <option value="photo8x10">Photo 8 × 10"</option>
+      </label>
+      <label>Paper size
+        <select id="paper">
+          <option value="8.5x11">US Letter · 8.5 × 11″</option>
+          <option value="8.27x11.69">A4 · 8.27 × 11.69″</option>
+          <option value="5.83x8.27">A5 · 5.83 × 8.27″</option>
+          <option value="6.93x9.84">B5 · 6.93 × 9.84″</option>
+          <option value="4x6">Photo · 4 × 6″</option>
+          <option value="5x7">Photo · 5 × 7″</option>
+          <option value="8x10">Photo · 8 × 10″</option>
           <option value="custom">Custom…</option>
         </select>
-      </div>
+      </label>
+      <label class="custom" hidden>Width (in)
+        <input id="width" type="number" min="0.5" max="8.5" step="0.01" value="8.5" required>
+      </label>
+      <label class="custom" hidden>Height (in)
+        <input id="height" type="number" min="0.5" max="11.69" step="0.01" value="11" required>
+      </label>
     </div>
-    <div class="row" id="customSize" style="margin-top:8px;display:none">
-      <div class="field">
-        <input id="width" placeholder='Width (in)' value="8.5">
+
+    <fieldset>
+      <legend>Format</legend>
+      <div class="seg">
+        <label><input type="radio" name="fmt" value="png" checked><span>PNG</span></label>
+        <label><input type="radio" name="fmt" value="pdf"><span>PDF</span></label>
+        <label><input type="radio" name="fmt" value="jpeg"><span>JPEG</span></label>
+        <label><input type="radio" name="fmt" value="tiff"><span>TIFF</span></label>
+        <label><input type="radio" name="fmt" value="ppm"><span>PPM</span></label>
       </div>
-      <div class="field">
-        <input id="height" placeholder='Height (in)' value="11.0">
-      </div>
-    </div>
-  </div>
+    </fieldset>
 
-  <!-- Output -->
-  <div class="section">
-    <label>Output</label>
-    <div class="row" style="margin-bottom:8px" id="fmtBtns"></div>
-    <div class="out-row">
-      <input id="outfile" value="scan.png" placeholder="e.g. scan.png">
-    </div>
-    <div class="hint">Download filename.</div>
-  </div>
+    <label>File name
+      <div class="suffix"><input id="name" value="scan" autocomplete="off" spellcheck="false"><span id="ext">.png</span></div>
+    </label>
 
-  <button id="scanBtn" onclick="startScan()">Scan</button>
-  <div class="progress-wrap"><div id="bar" class="progress-bar"></div></div>
-  <div id="status"></div>
+    <button id="scanBtn" class="primary">Scan</button>
+  </form>
 
-  <div id="log" class="log-box"></div>
-  <div id="preview"></div>
-</div>
+  <div class="progress" hidden><div></div></div>
+  <p id="status" role="status"></p>
+
+  <section id="result" hidden>
+    <img id="previewImg" alt="Scan preview">
+    <a id="download" class="primary" href="/download">Download</a>
+  </section>
+
+  <details id="logWrap" hidden>
+    <summary>Scanner log</summary>
+    <div id="log"></div>
+  </details>
+</main>
 
 <script src="/static/app.js"></script>
 </body>
