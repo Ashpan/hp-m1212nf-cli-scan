@@ -149,7 +149,7 @@ def _scan(sock, dpi, width_in, height_in, w_units, h_units, timeout):
     # Step 6: send our chosen scan parameters
     print("[scan] step 6: send our params (0x07)")
     sock.sendall(asp_frame(0x07, pos20=0x64))
-    sock.sendall(param_block(dpi))   # use corrected layout; width/length from defaults
+    sock.sendall(param_block(dpi, length_hundredths=h_units, width_hundredths=w_units))
     cmd, _ = recv_asp(sock)
     print(f"[scan]   printer ack: cmd=0x{cmd:02x}")
 
@@ -229,13 +229,17 @@ def _scan(sock, dpi, width_in, height_in, w_units, h_units, timeout):
     # The printer sends each row in planar order BLUE, RED, GREEN (not RGB):
     # B[0..W-1], R[0..W-1], G[0..W-1]. Verified by scanning a red/blue card
     # and comparing against a photo of it.
-    H = img_height_px
-    b_data = b''.join(raw_planar[row*W*3      : row*W*3 +   W] for row in range(H))
-    r_data = b''.join(raw_planar[row*W*3 +  W : row*W*3 + 2*W] for row in range(H))
-    g_data = b''.join(raw_planar[row*W*3 + 2*W: row*W*3 + 3*W] for row in range(H))
+    # Crop to the requested area (from the top-left of the stream) in case the
+    # printer returns more than asked for.
+    cw = min(W, round(width_in * dpi))
+    H  = min(img_height_px, round(height_in * dpi))
+    b_data = b''.join(raw_planar[row*W*3      : row*W*3 +       cw] for row in range(H))
+    r_data = b''.join(raw_planar[row*W*3 +  W : row*W*3 +   W + cw] for row in range(H))
+    g_data = b''.join(raw_planar[row*W*3 + 2*W: row*W*3 + 2*W + cw] for row in range(H))
 
     raw           = bytes(r_data), bytes(g_data), bytes(b_data)  # planes for PIL merge
-    print(f"[scan] image: {W} x {H} px  ({H * W * 3:,} bytes RGB)")
+    print(f"[scan] image: {cw} x {H} px (printer sent {W} x {img_height_px})")
+    img_width_px, img_height_px = cw, H
 
     # ── close session ─────────────────────────────────────────────────────────
     sock.sendall(asp_frame(0x01))
