@@ -1,0 +1,6 @@
+.venv
+.env
+.git
+*.png
+*.pdf
+.DS_Store

@@ -17,8 +17,14 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-PRINTER_IP   = os.getenv("PRINTER_IP", "10.0.0.245")
-PRINTER_PORT = int(os.getenv("PRINTER_PORT", "8290"))
+def _require_env(name: str) -> str:
+    val = os.getenv(name)
+    if not val:
+        sys.exit(f"[error] {name} is not set — create a .env file or export the variable.")
+    return val
+
+PRINTER_IP   = _require_env("PRINTER_IP")
+PRINTER_PORT = int(_require_env("PRINTER_PORT"))
 ASP_MAGIC    = b'\x41\x53\x50\x01'  # "ASP\x01"
 
 # ── low-level helpers ─────────────────────────────────────────────────────────
