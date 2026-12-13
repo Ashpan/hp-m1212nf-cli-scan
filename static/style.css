@@ -43,6 +43,7 @@ label, legend { display: flex; flex-direction: column; gap: 6px;
 legend { margin-bottom: 6px; }
 fieldset { border: 0; padding: 0; min-width: 0; }
 [hidden] { display: none !important; }
+.hint { font-size: .78rem; color: var(--muted); margin-top: -6px; }
 
 input, select {
   font: inherit; color: var(--text); background: var(--field);

@@ -12,9 +12,21 @@ $('themeBtn').onclick = () => {
 paintThemeBtn();
 
 // ── form ──────────────────────────────────────────────────────────────────────
+const syncArea = () => {
+  const src = $('source').value, v = $('paper').value;
+  // feeder scans ignore the scan area: the paper decides the size
+  document.querySelector('.area').hidden = src === 'adf';
+  document.querySelectorAll('.custom').forEach(el => { el.hidden = src === 'adf' || v !== 'custom'; });
+  $('sourceHint').textContent = {
+    auto: 'Paper in the feeder is scanned page by page, full width, as long as each sheet. Otherwise the glass is scanned at this size.',
+    flatbed: 'Scans the glass. Remove any paper from the feeder first.',
+    adf: 'Scans every page in the feeder, full width, as long as each sheet. PDF and TIFF keep all pages in one file; other formats download as a zip.',
+  }[src];
+};
+$('source').onchange = syncArea;
 $('paper').onchange = () => {
   const v = $('paper').value;
-  document.querySelectorAll('.custom').forEach(el => { el.hidden = v !== 'custom'; });
+  syncArea();
   if (v !== 'custom') [$('width').value, $('height').value] = v.split('x');
 };
 form.fmt.forEach(r => { r.onchange = () => { $('ext').textContent = EXT[form.fmt.value]; }; });
@@ -34,6 +46,7 @@ form.onsubmit = async e => {
         width: +$('width').value,
         height: +$('height').value,
         fmt: form.fmt.value,
+        source: $('source').value,
         name: $('name').value.trim(),
       }),
     });
@@ -58,13 +71,13 @@ async function poll() {
   renderLog(d.log);
   if (d.running) {
     setBusy(true);
-    setStatus('Scanning — keep the lid closed…');
+    setStatus('Scanning…');
     return setTimeout(poll, 800);
   }
   setBusy(false);
   if (d.error) setStatus(d.error, 'err');
   else if (d.done) {
-    setStatus(`Done · ${d.name}`, 'ok');
+    setStatus(`Done · ${d.pages} page${d.pages === 1 ? '' : 's'} · ${d.name}`, 'ok');
     $('download').download = d.name;
     $('previewImg').src = '/preview?t=' + Date.now();
     showResult(true);
@@ -96,4 +109,5 @@ function setStatus(msg, cls = '') {
 
 function showResult(show) { $('result').hidden = !show; }
 
+syncArea();
 poll();

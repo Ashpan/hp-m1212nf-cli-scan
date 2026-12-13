@@ -5,8 +5,9 @@ This project reverse-engineers the proprietary scan protocol used by HP LaserJet
 ## Commands
 
 ```bash
-# run a scan
-python3 hp_scan.py --out scan.png
+# run a scan (uses the feeder automatically when it has paper in it)
+python3 hp_scan.py --out scan.pdf
+python3 hp_scan.py --source adf --out letters.pdf   # all feeder pages in one PDF
 
 # install dependencies
 pip install -r requirements.txt
@@ -25,8 +26,11 @@ Every control message is a **32-byte ASP frame**:
 ```
 bytes  0-3:  magic  = 0x41 0x53 0x50 0x01  ("ASP\x01")
 bytes  4-7:  command (big-endian uint32)
-bytes  8-19: zeros  (unused in observed traffic)
-bytes 20-23: parameter slot (used in cmd 0x07 with value 0x64)
+bytes  8-11: status word (printer's 0x0f reply: 1 = paper in the feeder, 0 = empty)
+bytes 12-19: zeros
+bytes 20-23: length of the payload that follows this frame (big-endian uint32):
+             100 for param blocks (0x06 reply, 0x07, 0x09), 24 + strip size for
+             0x05 strips, 0 for everything else
 bytes 24-31: zeros
 ```
 
@@ -37,7 +41,7 @@ PC → printer:  cmd 0x15  (hello)
 PC → printer:  cmd 0x00
 printer → PC:  cmd 0x00  (ack)
 PC → printer:  cmd 0x0f  (capability negotiation)
-printer → PC:  cmd 0x0f
+printer → PC:  cmd 0x0f  (bytes 8-11 = 1 if paper is in the feeder)
 PC → printer:  cmd 0x08  (version/session)
 printer → PC:  cmd 0x08
 PC → printer:  cmd 0x06  (request printer defaults)
@@ -47,16 +51,28 @@ printer → PC:  cmd 0x07
 PC → printer:  cmd 0x02  (start scan)
 printer → PC:  cmd 0x02
 printer → PC:  cmd 0x09 + 100-byte param echo
-printer → PC:  cmd 0x0a
-printer → PC:  cmd 0x0b  (scan started on device)
-printer → PC:  cmd 0x05  (data start — printer sends this, PC does NOT)
-[image stream]
-printer → PC:  cmd 0x0c  (end of data)
+  ┌ for each page (one for the glass, one per sheet from the feeder):
+  │ printer → PC:  cmd 0x0a
+  │ printer → PC:  cmd 0x0b  (page starts)
+  │ printer → PC:  cmd 0x05 + strip, repeated  (see image stream below)
+  │ printer → PC:  cmd 0x0e
+  └ printer → PC:  cmd 0x0d  (page ends)
+printer → PC:  cmd 0x0c  (job ends, after the last page)
 PC → printer:  cmd 0x01  (close session)
 printer → PC:  cmd 0x01
 ```
 
 The **cmd 0x05 direction** is a common trap: the printer sends it, not the PC.
+
+### Document feeder (ADF)
+
+Confirmed from a 2-page Wireshark capture of Scan To HP (2026-12-13):
+
+- **The printer picks the source itself.** If the feeder has paper it feeds it; otherwise it scans the glass. There's no source field: param [15] stays 2 either way.
+- The only param difference Windows sends for the feeder is **[18] = 1500** (15", the feeder maximum). The printer stops at the end of each sheet, so page height is the paper's length.
+- Before scanning, Windows opens two short `0x00 → 0x0f → 0x01` sessions to read the feeder flag. We read it from the `0x0f` reply in the main session instead.
+- **Feeder pages arrive mirrored left-to-right**; flip each row. Glass scans aren't mirrored.
+- All pages arrive in one session; the PC sends nothing between pages.
 
 ### Scan parameter block
 
@@ -72,35 +88,31 @@ The **cmd 0x05 direction** is a common trap: the printer sends it, not the PC.
 | 8–9 | 0 | |
 | 10 | 8 | unknown, always 8 |
 | 11–14 | 0 | |
-| 15 | **2** | scan source flag — **must be 2**, not 0 |
+| 15 | **2** | always 2 for glass and feeder (0 fails) |
 | 16–17 | 0 | |
-| 18 | 1169 | scan length in 1/100-inch (11.69" = full bed) |
+| 18 | 1169 | scan length in 1/100-inch (11.69" = full bed; 1500 for feeder jobs) |
 | 19 | 850 | scan width in 1/100-inch (8.5") |
 | 20–21 | 0 | |
-| 22 | 1500 | unknown |
-| 23 | 850 | unknown |
+| 22 | 1500 | probably the feeder's maximum length (15") |
+| 23 | 850 | probably the maximum width (8.5") |
 | 24 | 1 | unknown |
 
 ### Image stream format
 
-After the 24-byte global image header, pixel data arrives in **strips**:
+Each page's pixels arrive as **strips**. Every strip, including the first, is a `0x05` frame whose bytes 20-23 give the length of what follows:
 
 ```
-[global image header: 24 bytes]
-[strip 0: 15 rows × width × 3 bytes]
-[ASP frame cmd 0x05: 32 bytes]   ← strip terminator, NOT a data-start signal
-[per-strip header: 24 bytes]     ← same structure as global header
-[strip 1: 15 rows × width × 3 bytes]
-[ASP frame cmd 0x05: 32 bytes]
-[per-strip header: 24 bytes]
+[ASP frame cmd 0x05: 32 bytes, pos20 = 24 + rows × width × 3]
+[strip header: 24 bytes]
+[pixels: rows × width × 3 bytes]   ← usually 15 rows; the last strip is shorter
+[ASP frame cmd 0x05 …]
 ...
-[final partial strip]
-[ASP frame cmd 0x0c: 32 bytes]   ← end of image data
+[ASP frame cmd 0x0e] [ASP frame cmd 0x0d]   ← end of page
 ```
 
-The global image header is 6 × big-endian `uint32`: `[10, 0, 45, 1, width_px, width_px]`. Field `[4]` = pixel width.
+The strip header is 6 × big-endian `uint32`: `[12, row_offset × 3, row_count × 3, 1, width_px, width_px]` (the first field was 10 in an older capture). Field `[4]` = pixel width.
 
-**The strip terminator frames must be removed** before reassembling the pixel data or the image will be corrupted.
+Read the stream frame by frame using the length field. Never search for `ASP\x01` inside pixel data: that's how the old parser worked, and it breaks as soon as a page's pixels happen to contain those bytes.
 
 ### Pixel encoding: planar-per-row
 
@@ -117,7 +129,8 @@ Decoding as interleaved `RGBRGB…` puts the three channels side by side horizon
 ## File structure
 
 ```
-hp_scan.py       — main script; scan(), save_png(), save_ppm()
+hp_scan.py       — main script; scan() → list[Page], save_pages(), to_image()
+probe_adf.py     — read-only handshake probe; diffs printer replies between runs
 hp_scan_ui.py    — Flask web UI (one scan at a time, state in-process)
 static/          — web UI frontend (index.html, app.js, style.css)
 Dockerfile       — gunicorn, single worker
@@ -131,5 +144,7 @@ requirements.txt — pillow, python-dotenv
 
 - Only tested on the M1212nf. Other M1210-series printers probably work.
 - Ports 9220 (eSCL) and 5357 (WSD) are closed on this printer — it predates those protocols.
-- The `planes_to_interleaved()` helper in the script is slow (pure Python loop over every pixel). It is only used for PPM output; PNG output goes through PIL's `Image.merge()` which is fast.
-- The scan area defaults (8.5" × 11.0") match US Letter. For A4 use `--width 8.27 --height 11.69`.
+- The scan area defaults (8.5" × 11.0") match US Letter. For A4 use `--width 8.27 --height 11.69`. Width and height only apply to the glass; feeder pages are full width and as long as the paper.
+- With `--source auto`, paper left in the feeder means the feeder gets scanned, not the glass. `--source flatbed` refuses to scan in that case rather than feeding the paper.
+- Planar B, R, G order is confirmed on the glass only. The feeder capture was of black-and-white pages, so colour order from the feeder is assumed, not checked.
+- To capture Scan To HP traffic on the Windows PC, check which interface Windows routes the printer through (`Find-NetRoute -RemoteIPAddress <ip>`); it may be Tailscale, not Ethernet.

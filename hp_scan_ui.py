@@ -10,9 +10,9 @@ import os
 import tempfile
 import threading
 import webbrowser
+import zipfile
 
 from flask import Flask, request, jsonify, send_file
-from PIL import Image
 from werkzeug.utils import secure_filename
 
 import hp_scan  # loads .env and exits if PRINTER_IP / PRINTER_PORT are missing
@@ -23,6 +23,8 @@ app = Flask(__name__)
 SCAN_DIR = os.getenv("SCAN_DIR") or tempfile.gettempdir()
 
 # fmt -> (Pillow format, extension, save kwargs builder)
+# PDF and TIFF hold every page in one file; other formats are zipped when a
+# feeder scan returns more than one page.
 FORMATS = {
     "png":  ("PNG",  ".png",  lambda dpi: {"dpi": (dpi, dpi)}),
     "pdf":  ("PDF",  ".pdf",  lambda dpi: {"resolution": dpi}),
@@ -30,11 +32,13 @@ FORMATS = {
     "jpeg": ("JPEG", ".jpg",  lambda dpi: {"quality": 92, "dpi": (dpi, dpi)}),
     "ppm":  ("PPM",  ".ppm",  lambda dpi: {}),
 }
+MULTIPAGE = {"pdf", "tiff"}
 DPIS = {75, 100, 150, 200, 300, 600}
 MAX_W, MAX_H = 8.5, 11.69  # flatbed glass, inches
 
 _lock = threading.Lock()  # held for the whole scan; one scan at a time
-_state = {"running": False, "log": [], "result": None, "name": None, "preview": None, "error": None}
+_state = {"running": False, "log": [], "result": None, "name": None, "preview": None,
+          "error": None, "pages": 0}
 
 
 def _log(*args, **_):
@@ -59,6 +63,7 @@ def start_scan():
         width = float(data["width"])
         height = float(data["height"])
         fmt = str(data["fmt"])
+        source = str(data.get("source") or "auto")
     except (KeyError, TypeError, ValueError):
         return jsonify(error="dpi, width, height and fmt are required"), 400
     if dpi not in DPIS:
@@ -67,14 +72,16 @@ def start_scan():
         return jsonify(error=f'Scan area must be 0.5–{MAX_W}" wide and 0.5–{MAX_H}" tall'), 400
     if fmt not in FORMATS:
         return jsonify(error=f"Unknown format: {fmt}"), 400
+    if source not in hp_scan.SOURCES:
+        return jsonify(error=f"Unknown source: {source}"), 400
 
     if not _lock.acquire(blocking=False):
         return jsonify(error="A scan is already in progress"), 409
 
-    ext = FORMATS[fmt][1]
     name = secure_filename(str(data.get("name") or "")).rsplit(".", 1)[0] or "scan"
-    _state.update(running=True, log=[], result=None, name=name + ext, preview=None, error=None)
-    threading.Thread(target=_run_scan, args=(dpi, width, height, fmt), daemon=True).start()
+    _state.update(running=True, log=[], result=None, name=None, preview=None, error=None, pages=0)
+    threading.Thread(target=_run_scan, args=(dpi, width, height, fmt, source, name),
+                     daemon=True).start()
     return jsonify(ok=True)
 
 
@@ -85,6 +92,7 @@ def get_status():
         log=list(_state["log"]),
         done=bool(_state["result"]),
         name=_state["name"],
+        pages=_state["pages"],
         error=_state["error"],
     )
 
@@ -106,20 +114,33 @@ def preview():
 
 # ── background scan worker ────────────────────────────────────────────────────
 
-def _run_scan(dpi, width, height, fmt):
+def _run_scan(dpi, width, height, fmt, source, name):
     try:
-        (r, g, b), w, h = hp_scan.scan(dpi=dpi, width_in=width, height_in=height)
-        img = Image.merge("RGB", [Image.frombytes("L", (w, h), p[:w * h]) for p in (r, g, b)])
+        pages = hp_scan.scan(dpi=dpi, width_in=width, height_in=height, source=source)
+        images = [hp_scan.to_image(p) for p in pages]
 
         pil_fmt, ext, kwargs = FORMATS[fmt]
-        out = os.path.join(SCAN_DIR, "scan" + ext)
-        img.save(out, format=pil_fmt, **kwargs(dpi))
-        _log(f"Saved {w}×{h} px {pil_fmt}")
+        if len(images) == 1 or fmt in MULTIPAGE:
+            out = os.path.join(SCAN_DIR, "scan" + ext)
+            extra = {"save_all": True, "append_images": images[1:]} if len(images) > 1 else {}
+            images[0].save(out, format=pil_fmt, **kwargs(dpi), **extra)
+            download_name = name + ext
+        else:
+            out = os.path.join(SCAN_DIR, "scan.zip")
+            with zipfile.ZipFile(out, "w") as zf:
+                for n, img in enumerate(images, 1):
+                    buf = io.BytesIO()
+                    img.save(buf, format=pil_fmt, **kwargs(dpi))
+                    zf.writestr(f"{name}-{n:03d}{ext}", buf.getvalue())
+            download_name = name + ".zip"
+        n = len(images)
+        _log(f"Saved {n} page{'s' * (n != 1)} as {pil_fmt}" + (" (zipped)" if out.endswith(".zip") else ""))
 
-        img.thumbnail((1200, 1600))
+        preview = images[0].copy()
+        preview.thumbnail((1200, 1600))
         buf = io.BytesIO()
-        img.save(buf, format="JPEG", quality=85)
-        _state.update(result=out, preview=buf.getvalue())
+        preview.save(buf, format="JPEG", quality=85)
+        _state.update(result=out, name=download_name, preview=buf.getvalue(), pages=n)
     except Exception as exc:
         _log(f"ERROR: {exc!r}")
         if isinstance(exc, TimeoutError):

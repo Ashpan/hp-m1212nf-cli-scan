@@ -18,13 +18,20 @@
     <svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="9" width="20" height="11" rx="2"/><path d="M5 9V5a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v4M6 14h12"/></svg>
     <div>
       <h1>HP Scanner</h1>
-      <p class="sub">LaserJet M1212nf · flatbed</p>
+      <p class="sub">LaserJet M1212nf · glass &amp; feeder</p>
     </div>
     <button type="button" id="themeBtn" class="ghost" aria-label="Toggle dark mode"></button>
   </header>
 
   <form id="form">
     <div class="grid">
+      <label>Source
+        <select id="source">
+          <option value="auto" selected>Auto (feeder if loaded)</option>
+          <option value="flatbed">Glass</option>
+          <option value="adf">Document feeder</option>
+        </select>
+      </label>
       <label>Resolution
         <select id="dpi">
           <option value="75">75 DPI</option>
@@ -35,7 +42,7 @@
           <option value="600">600 DPI</option>
         </select>
       </label>
-      <label>Paper size
+      <label class="area">Paper size
         <select id="paper">
           <option value="8.5x11">US Letter · 8.5 × 11″</option>
           <option value="8.27x11.69">A4 · 8.27 × 11.69″</option>
@@ -54,12 +61,13 @@
         <input id="height" type="number" min="0.5" max="11.69" step="0.01" value="11" required>
       </label>
     </div>
+    <p id="sourceHint" class="hint">Paper in the feeder is scanned page by page, full width, as long as each sheet. Otherwise the glass is scanned at this size.</p>
 
     <fieldset>
       <legend>Format</legend>
       <div class="seg">
-        <label><input type="radio" name="fmt" value="png" checked><span>PNG</span></label>
-        <label><input type="radio" name="fmt" value="pdf"><span>PDF</span></label>
+        <label><input type="radio" name="fmt" value="pdf" checked><span>PDF</span></label>
+        <label><input type="radio" name="fmt" value="png"><span>PNG</span></label>
         <label><input type="radio" name="fmt" value="jpeg"><span>JPEG</span></label>
         <label><input type="radio" name="fmt" value="tiff"><span>TIFF</span></label>
         <label><input type="radio" name="fmt" value="ppm"><span>PPM</span></label>
@@ -67,7 +75,7 @@
     </fieldset>
 
     <label>File name
-      <div class="suffix"><input id="name" value="scan" autocomplete="off" spellcheck="false"><span id="ext">.png</span></div>
+      <div class="suffix"><input id="name" value="scan" autocomplete="off" spellcheck="false"><span id="ext">.pdf</span></div>
     </label>
 
     <button id="scanBtn" class="primary">Scan</button>
