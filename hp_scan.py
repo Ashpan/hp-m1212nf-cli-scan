@@ -5,7 +5,7 @@ Reverse-engineered from Wireshark capture of "Scan To HP" on Windows.
 
 Protocol: HP ASP (Application Services Protocol) on TCP port 8290
 Usage:
-    python3 hp_scan.py [--dpi 150] [--source flatbed] [--color] [--out scan.png]
+    python3 hp_scan.py [--dpi 150] [--source auto|flatbed|adf] [--out scan.png]
 """
 
 import socket
@@ -13,6 +13,7 @@ import struct
 import argparse
 import sys
 import os
+from dataclasses import dataclass
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -26,6 +27,12 @@ def _require_env(name: str) -> str:
 PRINTER_IP   = _require_env("PRINTER_IP")
 PRINTER_PORT = int(_require_env("PRINTER_PORT"))
 ASP_MAGIC    = b'\x41\x53\x50\x01'  # "ASP\x01"
+
+# Longest page the document feeder accepts, in 1/100 inch. Windows sends this
+# as the scan length for feeder jobs; the printer stops at the end of the paper.
+ADF_MAX_LENGTH = 1500
+
+SOURCES = ("auto", "flatbed", "adf")
 
 # ── low-level helpers ─────────────────────────────────────────────────────────
 
@@ -54,6 +61,17 @@ def recv_asp(sock) -> tuple[int, bytes]:
     cmd = struct.unpack('>I', frame[4:8])[0]
     return cmd, frame
 
+def recv_message(sock) -> tuple[int, bytes, bytes]:
+    """Receive one ASP frame plus the payload it announces.
+
+    Bytes 20-23 of every frame hold the length of the data that follows it:
+    100 for parameter blocks, 24 + strip size for image strips, 0 otherwise.
+    """
+    cmd, frame = recv_asp(sock)
+    length = struct.unpack('>I', frame[20:24])[0]
+    payload = recv_exact(sock, length) if length else b''
+    return cmd, frame, payload
+
 # ── scan parameter block (100 bytes = 25 × uint32, big-endian) ───────────────
 # Observed layout from Wireshark capture:
 #  [0]  bits_per_pixel      (24 = RGB)
@@ -64,13 +82,13 @@ def recv_asp(sock) -> tuple[int, bytes]:
 #  [8-9]  always 0
 #  [10]   always 8
 #  [11-14] always 0
-#  [15]   2  (scan source flag — must be 2, not 0)
+#  [15]   2  (always 2, for flatbed and feeder alike)
 #  [16-17] always 0
-#  [18]   scan_length in 1/100-inch (along scanning direction: 1169 = full bed / A4)
-#  [19]   scan_width  in 1/100-inch (perpendicular:            850  = 8.50")
+#  [18]   scan_length in 1/100-inch (flatbed: up to 1169; feeder: 1500)
+#  [19]   scan_width  in 1/100-inch (850 = 8.50")
 #  [20-21] always 0
-#  [22]   1500
-#  [23]   850
+#  [22]   1500  (feeder maximum length)
+#  [23]   850   (maximum width)
 #  [24]   1
 # Values confirmed from Wireshark capture of original Windows software.
 
@@ -84,10 +102,10 @@ def param_block(dpi: int, length_hundredths: int = 1169, width_hundredths: int =
         0, 0,              # [8-9]
         8,                 # [10]
         0, 0, 0, 0,        # [11-14]
-        2,                 # [15]  scan source flag
+        2,                 # [15]
         0, 0,              # [16-17]
-        length_hundredths, # [18]  scan length (1/100 in) — 1169 ≈ A4/letter+ full bed
-        width_hundredths,  # [19]  scan width  (1/100 in) — 850  = 8.5"
+        length_hundredths, # [18]  scan length (1/100 in)
+        width_hundredths,  # [19]  scan width  (1/100 in)
         0, 0,              # [20-21]
         1500,              # [22]
         850,               # [23]
@@ -95,160 +113,179 @@ def param_block(dpi: int, length_hundredths: int = 1169, width_hundredths: int =
     ]
     return struct.pack('>25I', *fields)
 
+# ── pages ─────────────────────────────────────────────────────────────────────
+
+@dataclass
+class Page:
+    planes: tuple[bytes, bytes, bytes]  # (r, g, b), each width*height bytes
+    width: int
+    height: int
+
+
+def decode_page(raw: bytes, stream_width: int, *, mirror: bool,
+                max_width: int | None = None, max_height: int | None = None) -> Page:
+    """Turn one page of planar rows into R, G, B planes.
+
+    Each row is B[0..W-1], R[0..W-1], G[0..W-1] (not RGB). Verified by
+    scanning a red/blue card and comparing against a photo of it.
+    Feeder pages arrive mirrored left-to-right, so `mirror` flips each row.
+    """
+    W = stream_width
+    if W == 0:
+        raise RuntimeError("Printer sent no image data")
+    H = len(raw) // (W * 3)
+    cw = min(W, max_width) if max_width else W
+    if max_height:
+        H = min(H, max_height)
+
+    def plane(offset: int) -> bytes:
+        rows = []
+        for row in range(H):
+            start = row * W * 3 + offset
+            line = raw[start:start + W]
+            if mirror:
+                line = line[::-1]
+            rows.append(line[:cw])
+        return b''.join(rows)
+
+    b, r, g = plane(0), plane(W), plane(2 * W)
+    return Page((r, g, b), cw, H)
+
 # ── main scan routine ─────────────────────────────────────────────────────────
 
-def scan(dpi=150, width_in=8.5, height_in=11.0, timeout=60):
+def scan(dpi=150, width_in=8.5, height_in=11.0, timeout=60, source="auto") -> list[Page]:
     """
-    Connect to the printer, perform a flatbed scan, and return ((r, g, b) planes, width, height).
+    Connect to the printer, scan, and return a list of pages.
 
-    width_in / height_in: paper size in inches (default: US Letter portrait)
+    source: "auto" uses the feeder when it has paper in it and the glass
+    otherwise (the printer itself makes this choice). "flatbed" and "adf"
+    insist on one or the other and raise if the feeder state doesn't match.
+
+    width_in / height_in: flatbed scan area in inches (default: US Letter).
+    Feeder scans are always full width and as long as each sheet of paper.
     """
-
-    w_units = round(width_in  * 100)   # convert to 1/100-inch
-    h_units = round(height_in * 100)
+    if source not in SOURCES:
+        raise ValueError(f"source must be one of {', '.join(SOURCES)}")
 
     print(f"[scan] connecting to {PRINTER_IP}:{PRINTER_PORT}")
     with socket.create_connection((PRINTER_IP, PRINTER_PORT), timeout=10) as sock:
         print("[scan] connected")
-        return _scan(sock, dpi, width_in, height_in, w_units, h_units, timeout)
+        return _scan(sock, dpi, width_in, height_in, timeout, source)
 
 
-def _scan(sock, dpi, width_in, height_in, w_units, h_units, timeout):
+def _scan(sock, dpi, width_in, height_in, timeout, source):
 
     # ── handshake ────────────────────────────────────────────────────────────
-    # Step 1: hello
     print("[scan] step 1: hello (0x15)")
     sock.sendall(asp_frame(0x15))
 
-    # Step 2: null exchange
     print("[scan] step 2: null exchange (0x00)")
     sock.sendall(asp_frame(0x00))
     cmd, _ = recv_asp(sock)
     print(f"[scan]   printer ack: cmd=0x{cmd:02x}")
 
-    # Step 3: capability negotiation
+    # The printer's 0x0f reply has 1 in bytes 8-11 when paper is in the feeder.
     print("[scan] step 3: capability negotiation (0x0f)")
     sock.sendall(asp_frame(0x0f))
-    cmd, _ = recv_asp(sock)
-    print(f"[scan]   printer ack: cmd=0x{cmd:02x}")
+    cmd, frame = recv_asp(sock)
+    feeder_loaded = struct.unpack('>I', frame[8:12])[0] == 1
+    print(f"[scan]   printer ack: cmd=0x{cmd:02x}  feeder {'loaded' if feeder_loaded else 'empty'}")
 
-    # Step 4: version/session
+    if source == "adf" and not feeder_loaded:
+        _close(sock)
+        raise RuntimeError("The document feeder is empty — load the pages and try again.")
+    if source == "flatbed" and feeder_loaded:
+        _close(sock)
+        raise RuntimeError("There is paper in the document feeder — remove it to scan from the glass.")
+
     print("[scan] step 4: version/session (0x08)")
     sock.sendall(asp_frame(0x08))
     cmd, _ = recv_asp(sock)
     print(f"[scan]   printer ack: cmd=0x{cmd:02x}")
 
-    # Step 5: request printer's default scan parameters
     print("[scan] step 5: request printer params (0x06)")
     sock.sendall(asp_frame(0x06))
-    cmd, frame = recv_asp(sock)
-    print(f"[scan]   printer ack: cmd=0x{cmd:02x}  raw={frame.hex()}")
-    _printer_params = recv_exact(sock, 100)
-    print(f"[scan]   printer params: {_printer_params.hex()}")
+    cmd, _, printer_params = recv_message(sock)
+    print(f"[scan]   printer ack: cmd=0x{cmd:02x}  params: {printer_params.hex()}")
 
-    # Step 6: send our chosen scan parameters
+    if feeder_loaded:
+        length, width = ADF_MAX_LENGTH, 850
+    else:
+        length, width = round(height_in * 100), round(width_in * 100)
+
     print("[scan] step 6: send our params (0x07)")
     sock.sendall(asp_frame(0x07, pos20=0x64))
-    sock.sendall(param_block(dpi, length_hundredths=h_units, width_hundredths=w_units))
+    sock.sendall(param_block(dpi, length_hundredths=length, width_hundredths=width))
     cmd, _ = recv_asp(sock)
     print(f"[scan]   printer ack: cmd=0x{cmd:02x}")
 
-    # Step 7: start scan
     print("[scan] step 7: start scan (0x02)")
     sock.sendall(asp_frame(0x02))
     cmd, _ = recv_asp(sock)
     print(f"[scan]   printer ack: cmd=0x{cmd:02x}")
 
-    print(f"[scan] scanning ({width_in}\" × {height_in}\" @ {dpi} dpi)…")
+    if feeder_loaded:
+        print(f"[scan] scanning from the feeder @ {dpi} dpi…")
+    else:
+        print(f"[scan] scanning the glass ({width_in}\" × {height_in}\" @ {dpi} dpi)…")
     sock.settimeout(timeout)
 
-    # ── wait for job info (cmds 0x09 / 0x0a / 0x0b) ──────────────────────────
-    # Printer sends: [cmd 0x09 (32)] [100-byte params] [cmd 0x0a (32)] [cmd 0x0b (32)]
-    cmd = None
-    while cmd != 0x0b:
-        cmd, _ = recv_asp(sock)
-        if cmd == 0x09:
-            recv_exact(sock, 100)  # confirmed scan params — discard for now
-
-    print("[scan] job info received, waiting for data start…")
-
-    # ── wait for printer's cmd 0x05 (data-start signal — sent BY printer, not PC) ──
-    cmd, frame = recv_asp(sock)
-    if cmd != 0x05:
-        raise RuntimeError(f"Expected cmd 0x05 (data start), got 0x{cmd:02x}: {frame.hex()}")
-    print(f"[scan] cmd 0x05 received, streaming image data…")
-
-    # ── receive image stream ──────────────────────────────────────────────────
-    # Layout: [24-byte image header] [raw RGB pixels...] [cmd 0x0c end-of-data]
-    END_MARKER = bytes([0x41, 0x53, 0x50, 0x01, 0x00, 0x00, 0x00, 0x0c])
-    img_stream = bytearray()
+    # ── image stream ──────────────────────────────────────────────────────────
+    # Per page:  0x0a, 0x0b, then strips (0x05 + 24-byte header + pixels),
+    #            then 0x0e, 0x0d.
+    # After the last page: 0x0c.
+    raw_pages: list[tuple[int, bytes]] = []
+    current: bytearray | None = None
+    stream_width = 0
 
     while True:
-        chunk = sock.recv(65536)
-        if not chunk:
+        cmd, frame, payload = recv_message(sock)
+        if cmd == 0x0b:                         # page starts
+            current, stream_width = bytearray(), 0
+            print(f"[scan] page {len(raw_pages) + 1}: receiving…")
+        elif cmd == 0x05:                       # one strip of ~15 rows
+            if current is None:
+                current = bytearray()
+            # strip header: [12, row offset×3, row count×3, 1, width, width]
+            stream_width = struct.unpack('>I', payload[16:20])[0]
+            current += payload[24:]
+        elif cmd == 0x0d:                       # page ends
+            if current is not None:
+                raw_pages.append((stream_width, bytes(current)))
+                print(f"[scan] page {len(raw_pages)}: {len(current):,} bytes")
+            current = None
+        elif cmd == 0x0c:                       # job ends
+            if current:                         # page with no 0x0d, just in case
+                raw_pages.append((stream_width, bytes(current)))
             break
-        img_stream += chunk
-        # Only search for end marker once we have a meaningful amount of data
-        if len(img_stream) > 100_000 and END_MARKER in img_stream:
-            idx = img_stream.index(END_MARKER)
-            img_stream = img_stream[:idx]
-            break
+        elif cmd in (0x09, 0x0a, 0x0e):
+            pass                                # param echo / page header / data end
+        else:
+            print(f"[scan]   unexpected frame cmd=0x{cmd:02x}: {frame.hex()}")
 
-    print(f"[scan] stream received: {len(img_stream):,} bytes")
+    _close(sock)
 
-    # Parse 24-byte image-stream header → get pixel width
-    stream_header = bytes(img_stream[:24])
-    img_width_px  = struct.unpack('>I', stream_header[16:20])[0]
-    raw_framed    = bytes(img_stream[24:])
-
-    # The printer interleaves a 32-byte cmd-0x05 ASP frame + 24-byte strip header
-    # after every ~15 rows of pixel data.  Strip these before reconstructing pixels.
-    pure = bytearray()
-    rpos = 0
-    while rpos < len(raw_framed):
-        asp_at = raw_framed.find(ASP_MAGIC, rpos)
-        if asp_at == -1:
-            pure += raw_framed[rpos:]
-            break
-        # Only skip genuine strip frames (cmd 0x05); leave other magic as pixel data
-        if asp_at + 8 <= len(raw_framed):
-            cmd_here = struct.unpack('>I', raw_framed[asp_at+4:asp_at+8])[0]
-            if cmd_here != 0x05:
-                pure += raw_framed[rpos:asp_at + 4]
-                rpos = asp_at + 4
-                continue
-        pure += raw_framed[rpos:asp_at]
-        rpos = asp_at + 32 + 24   # skip 32-byte ASP frame + 24-byte strip header
-
-    W             = img_width_px
-    if W == 0:
+    if not raw_pages:
         raise RuntimeError("Printer sent no image data")
-    raw_planar    = bytes(pure)
-    img_height_px = len(raw_planar) // (W * 3)
 
-    # The printer sends each row in planar order BLUE, RED, GREEN (not RGB):
-    # B[0..W-1], R[0..W-1], G[0..W-1]. Verified by scanning a red/blue card
-    # and comparing against a photo of it.
-    # Crop to the requested area (from the top-left of the stream) in case the
-    # printer returns more than asked for.
-    cw = min(W, round(width_in * dpi))
-    H  = min(img_height_px, round(height_in * dpi))
-    b_data = b''.join(raw_planar[row*W*3      : row*W*3 +       cw] for row in range(H))
-    r_data = b''.join(raw_planar[row*W*3 +  W : row*W*3 +   W + cw] for row in range(H))
-    g_data = b''.join(raw_planar[row*W*3 + 2*W: row*W*3 + 2*W + cw] for row in range(H))
+    if feeder_loaded:
+        pages = [decode_page(raw, w, mirror=True) for w, raw in raw_pages]
+    else:
+        pages = [decode_page(raw, w, mirror=False,
+                             max_width=round(width_in * dpi),
+                             max_height=round(height_in * dpi))
+                 for w, raw in raw_pages]
+    for n, p in enumerate(pages, 1):
+        print(f"[scan] page {n}: {p.width} x {p.height} px")
+    return pages
 
-    raw           = bytes(r_data), bytes(g_data), bytes(b_data)  # planes for PIL merge
-    print(f"[scan] image: {cw} x {H} px (printer sent {W} x {img_height_px})")
-    img_width_px, img_height_px = cw, H
 
-    # ── close session ─────────────────────────────────────────────────────────
+def _close(sock):
     sock.sendall(asp_frame(0x01))
     try:
         recv_asp(sock)  # 0x01 ack
     except Exception:
         pass
-
-    return raw, img_width_px, img_height_px   # raw is (r_bytes, g_bytes, b_bytes)
 
 
 # ── output helpers ────────────────────────────────────────────────────────────
@@ -257,60 +294,83 @@ def planes_to_interleaved(planes, w: int, h: int) -> bytes:
     """Convert (r_bytes, g_bytes, b_bytes) planes to interleaved RGB bytes."""
     r, g, b = planes
     out = bytearray(w * h * 3)
-    for i in range(w * h):
-        out[i*3    ] = r[i]
-        out[i*3 + 1] = g[i]
-        out[i*3 + 2] = b[i]
+    out[0::3] = r[:w * h]
+    out[1::3] = g[:w * h]
+    out[2::3] = b[:w * h]
     return bytes(out)
 
-def save_ppm(planes, w: int, h: int, path: str):
-    """Save planar RGB as a PPM file (no Pillow needed)."""
-    interleaved = planes_to_interleaved(planes, w, h)
+def save_ppm(page: Page, path: str):
+    """Save a page as a PPM file (no Pillow needed)."""
     with open(path, 'wb') as f:
-        f.write(f"P6\n{w} {h}\n255\n".encode())
-        f.write(interleaved)
-    print(f"[save] {path}  ({w}x{h} px, PPM)")
+        f.write(f"P6\n{page.width} {page.height}\n255\n".encode())
+        f.write(planes_to_interleaved(page.planes, page.width, page.height))
+    print(f"[save] {path}  ({page.width}x{page.height} px, PPM)")
 
-def save_png(planes, w: int, h: int, path: str):
+def to_image(page: Page):
+    """Return a Pillow RGB image for a page."""
+    from PIL import Image
+    w, h = page.width, page.height
+    return Image.merge('RGB', [Image.frombytes('L', (w, h), p[:w * h]) for p in page.planes])
+
+def page_paths(path: str, count: int) -> list[str]:
+    """scan.png → [scan.png] for one page, [scan-001.png, scan-002.png, …] for more."""
+    if count == 1:
+        return [path]
+    stem, dot, ext = path.rpartition('.')
+    if not dot:
+        stem, ext = path, ''
+    return [f"{stem}-{n:03d}{dot}{ext}" for n in range(1, count + 1)]
+
+def save_pages(pages: list[Page], path: str, dpi: int):
+    """Save pages to `path`. PDF and TIFF hold every page in one file;
+    other formats get one numbered file per page."""
+    ext = path.rsplit('.', 1)[-1].lower() if '.' in path else ''
+    if ext == 'ppm':
+        for page, p in zip(pages, page_paths(path, len(pages))):
+            save_ppm(page, p)
+        return
     try:
-        from PIL import Image
-        r, g, b = planes
-        img = Image.merge('RGB', (
-            Image.frombytes('L', (w, h), r[:w*h]),
-            Image.frombytes('L', (w, h), g[:w*h]),
-            Image.frombytes('L', (w, h), b[:w*h]),
-        ))
-        img.save(path)
-        print(f"[save] {path}  ({w}x{h} px, PNG)")
+        images = [to_image(p) for p in pages]
     except ImportError:
-        ppm = path.rsplit('.', 1)[0] + '.ppm'
         print("[warn] Pillow not installed -- saving as PPM instead")
-        save_ppm(planes, w, h, ppm)
+        base = path.rsplit('.', 1)[0] + '.ppm'
+        for page, p in zip(pages, page_paths(base, len(pages))):
+            save_ppm(page, p)
+        return
+    if ext in ('pdf', 'tif', 'tiff'):
+        opts = {"resolution": dpi} if ext == 'pdf' else {"compression": "tiff_lzw", "dpi": (dpi, dpi)}
+        images[0].save(path, save_all=True, append_images=images[1:], **opts)
+        print(f"[save] {path}  ({len(images)} page{'s' * (len(images) != 1)})")
+        return
+    for img, p in zip(images, page_paths(path, len(images))):
+        img.save(p, dpi=(dpi, dpi))
+        print(f"[save] {p}  ({img.width}x{img.height} px)")
 
 # ── CLI ───────────────────────────────────────────────────────────────────────
 
 def main():
     ap = argparse.ArgumentParser(description="Scan from HP M1212nf over the network")
     ap.add_argument('--dpi',    type=int,   default=150,       help='DPI (default 150)')
-    ap.add_argument('--width',  type=float, default=8.5,       help='Scan width in inches')
-    ap.add_argument('--height', type=float, default=11.0,      help='Scan height in inches')
-    ap.add_argument('--out',    type=str,   default='scan.png', help='Output filename')
+    ap.add_argument('--source', choices=SOURCES, default='auto',
+                    help='auto (feeder if it has paper, else glass), flatbed, or adf')
+    ap.add_argument('--width',  type=float, default=8.5,       help='Flatbed scan width in inches')
+    ap.add_argument('--height', type=float, default=11.0,      help='Flatbed scan height in inches')
+    ap.add_argument('--out',    type=str,   default='scan.png',
+                    help='Output file (.png, .jpg, .pdf, .tiff or .ppm)')
     ap.add_argument('--timeout', type=int,  default=60,        help='Scan timeout seconds')
     args = ap.parse_args()
 
     try:
-        raw, w, h = scan(dpi=args.dpi, width_in=args.width,
-                         height_in=args.height, timeout=args.timeout)
+        pages = scan(dpi=args.dpi, width_in=args.width, height_in=args.height,
+                     timeout=args.timeout, source=args.source)
     except ConnectionRefusedError:
         sys.exit(f"[error] Could not connect to {PRINTER_IP}:{PRINTER_PORT} — is the printer on?")
     except socket.timeout:
-        sys.exit("[error] Timed out waiting for printer — make sure nothing is on the glass and try again")
+        sys.exit("[error] Timed out waiting for printer — is it on and idle?")
+    except RuntimeError as exc:
+        sys.exit(f"[error] {exc}")
 
-    out = args.out
-    if out.lower().endswith('.png'):
-        save_png(raw, w, h, out)
-    else:
-        save_ppm(raw, w, h, out)
+    save_pages(pages, args.out, args.dpi)
 
 if __name__ == '__main__':
     main()

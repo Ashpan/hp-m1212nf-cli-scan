@@ -30,14 +30,23 @@ python3 hp_scan.py                          # scan to scan.png at 150 DPI
 python3 hp_scan.py --dpi 300 --out doc.png  # higher resolution
 python3 hp_scan.py --width 5.5 --height 8.5 # custom scan area
 python3 hp_scan.py --out doc.ppm            # PPM output (no Pillow needed)
+python3 hp_scan.py --out letters.pdf        # feeder pages → one multi-page PDF
+python3 hp_scan.py --out page.png           # feeder pages → page-001.png, page-002.png, …
 ```
+
+### Document feeder
+
+The printer decides the source itself: if there's paper in the document feeder, it scans every sheet in it; otherwise it scans the glass. `--source auto` (the default) goes along with that. `--source adf` stops with an error if the feeder is empty, and `--source flatbed` stops with an error if there's paper in it. Feeder pages are always full width and as long as each sheet, so `--width`/`--height` only apply to the glass.
+
+PDF and TIFF output put all pages in one file. PNG, JPEG and PPM write one numbered file per page.
 
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--dpi` | `150` | Scan resolution |
-| `--width` | `8.5` | Scan width in inches |
-| `--height` | `11.0` | Scan height in inches |
-| `--out` | `scan.png` | Output file (`.png` or `.ppm`) |
+| `--source` | `auto` | `auto`, `flatbed` or `adf` (document feeder) |
+| `--width` | `8.5` | Glass scan width in inches |
+| `--height` | `11.0` | Glass scan height in inches |
+| `--out` | `scan.png` | Output file (`.png`, `.jpg`, `.pdf`, `.tiff` or `.ppm`) |
 | `--timeout` | `60` | Seconds to wait for the printer |
 
 ## Web UI
@@ -46,7 +55,7 @@ python3 hp_scan.py --out doc.ppm            # PPM output (no Pillow needed)
 python3 hp_scan_ui.py            # opens http://127.0.0.1:5000
 ```
 
-Pick resolution, paper size and format (PNG, PDF, JPEG, TIFF, PPM), scan, preview, download. Max scan area is the flatbed glass: 8.5 × 11.69″.
+Pick source (auto, glass or feeder), resolution, paper size and format (PNG, PDF, JPEG, TIFF, PPM), then scan, preview and download. The glass scan area is at most 8.5 × 11.69″. Multi-page feeder scans download as one PDF or TIFF, or as a zip of images for the other formats.
 
 Or run it in Docker (set `SCAN_DIR` and mount a volume if you want the last scan on disk):
 
@@ -75,9 +84,11 @@ The Windows "Scan To HP" app communicates with the printer on **TCP port 8290** 
 Key findings from Wireshark analysis of the Windows app's traffic:
 
 - All messages are 32-byte frames: `ASP\x01` magic + 4-byte command + 24 bytes of parameters
+- Bytes 20–23 of each frame give the length of the data that follows it
 - The PC initiates the connection; the printer signals data-ready with a `cmd 0x05` frame (not the PC)
 - Scan parameters are sent as a 100-byte block of 25 big-endian `uint32` fields
-- Image data arrives as 15-row strips, each terminated by a `cmd 0x05` frame + 24-byte strip header that must be stripped before decoding
+- Image data arrives as 15-row strips, each one a `cmd 0x05` frame, a 24-byte strip header and the pixels
+- The printer's `cmd 0x0f` reply says whether the document feeder has paper. Feeder jobs send every page in one session, separated by `0x0e`/`0x0d` frames, and feeder pages arrive mirrored left-to-right
 - Pixel data within each row is **planar** in **B, R, G** order (`B×width, R×width, G×width`), not the standard interleaved `RGBRGB…` layout
 
 ## License
