@@ -26,8 +26,8 @@ cp .env.example .env
 ## Usage
 
 ```bash
-python3 hp_scan.py                          # scan to scan.png at 150 DPI
-python3 hp_scan.py --dpi 300 --out doc.png  # higher resolution
+python3 hp_scan.py                          # scan to scan.pdf at 150 DPI
+python3 hp_scan.py --dpi 300 --out doc.png  # higher resolution, as PNG
 python3 hp_scan.py --width 5.5 --height 8.5 # custom scan area
 python3 hp_scan.py --out doc.ppm            # PPM output (no Pillow needed)
 python3 hp_scan.py --out letters.pdf        # feeder pages → one multi-page PDF
@@ -46,7 +46,7 @@ PDF and TIFF output put all pages in one file. PNG, JPEG and PPM write one numbe
 | `--source` | `auto` | `auto`, `flatbed` or `adf` (document feeder) |
 | `--width` | `8.5` | Glass scan width in inches |
 | `--height` | `11.0` | Glass scan height in inches |
-| `--out` | `scan.png` | Output file (`.png`, `.jpg`, `.pdf`, `.tiff` or `.ppm`) |
+| `--out` | `scan.pdf` | Output file (`.png`, `.jpg`, `.pdf`, `.tiff` or `.ppm`) |
 | `--timeout` | `60` | Seconds to wait for the printer |
 
 ## Web UI
@@ -55,7 +55,7 @@ PDF and TIFF output put all pages in one file. PNG, JPEG and PPM write one numbe
 python3 hp_scan_ui.py            # opens http://127.0.0.1:5000
 ```
 
-Pick source (auto, glass or feeder), resolution, paper size and format (PNG, PDF, JPEG, TIFF, PPM), then scan, preview and download. The glass scan area is at most 8.5 × 11.69″. Multi-page feeder scans download as one PDF or TIFF, or as a zip of images for the other formats.
+Pick source (auto, glass or feeder), resolution, paper size and format (PDF by default, or PNG, JPEG, TIFF, PPM), then scan, preview and download. The glass scan area is at most 8.5 × 11.69″. Multi-page feeder scans download as one PDF or TIFF, or as a zip of images for the other formats.
 
 Or run it in Docker (set `SCAN_DIR` and mount a volume if you want the last scan on disk):
 

@@ -6,7 +6,7 @@ This project reverse-engineers the proprietary scan protocol used by HP LaserJet
 
 ```bash
 # run a scan (uses the feeder automatically when it has paper in it)
-python3 hp_scan.py --out scan.png
+python3 hp_scan.py --out scan.pdf
 python3 hp_scan.py --source adf --out letters.pdf   # all feeder pages in one PDF
 
 # install dependencies

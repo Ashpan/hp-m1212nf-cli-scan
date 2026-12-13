@@ -5,7 +5,7 @@ Reverse-engineered from Wireshark capture of "Scan To HP" on Windows.
 
 Protocol: HP ASP (Application Services Protocol) on TCP port 8290
 Usage:
-    python3 hp_scan.py [--dpi 150] [--source auto|flatbed|adf] [--out scan.png]
+    python3 hp_scan.py [--dpi 150] [--source auto|flatbed|adf] [--out scan.pdf]
 """
 
 import socket
@@ -355,7 +355,7 @@ def main():
                     help='auto (feeder if it has paper, else glass), flatbed, or adf')
     ap.add_argument('--width',  type=float, default=8.5,       help='Flatbed scan width in inches')
     ap.add_argument('--height', type=float, default=11.0,      help='Flatbed scan height in inches')
-    ap.add_argument('--out',    type=str,   default='scan.png',
+    ap.add_argument('--out',    type=str,   default='scan.pdf',
                     help='Output file (.png, .jpg, .pdf, .tiff or .ppm)')
     ap.add_argument('--timeout', type=int,  default=60,        help='Scan timeout seconds')
     args = ap.parse_args()
